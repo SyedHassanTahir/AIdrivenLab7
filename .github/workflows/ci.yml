@@ -1,0 +1,142 @@
+name: AI-Enabled CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  risk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      level: ${{ steps.risk.outputs.level }}
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate build history and train model
+        run: |
+          python ml/generate_history.py
+          python ml/train.py
+
+      - name: Predict build failure risk
+        id: risk
+        run: python ml/predict_risk.py origin/${{ github.base_ref }}
+
+      - name: Write risk report to job summary
+        run: cat risk_comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Detect flaky tests
+        run: python ml/flaky.py
+
+      - name: Post or update PR risk comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- ai-risk-report -->';
+            const report = fs.readFileSync('risk_comment.md', 'utf8');
+            const body = `${marker}\n${report}`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+
+            const comments = await github.rest.issues.listComments({
+              owner,
+              repo,
+              issue_number,
+            });
+
+            const existing = comments.data.find(
+              (c) => c.user && c.user.type === 'Bot' && c.body && c.body.includes(marker)
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
+
+  test:
+    needs: risk
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run flake8 linter
+        run: flake8 app tests --max-line-length 100
+
+      - name: Run core tests (LOW risk fast path)
+        if: needs.risk.outputs.level == 'LOW'
+        run: python -m pytest tests -m core -v
+
+      - name: Run full test suite (MEDIUM/HIGH risk)
+        if: needs.risk.outputs.level != 'LOW'
+        run: python -m pytest tests -v
+
+  perf:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      PERF_P95_THRESHOLD_PCT: "10"
+      PERF_P99_THRESHOLD_PCT: "20"
+      PERF_MEM_THRESHOLD_PCT: "15"
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Measure baseline performance on base branch
+        run: |
+          git checkout origin/${{ github.base_ref }} -- app
+          python -m perf.measure perf/baseline.json
+
+      - name: Measure current branch performance
+        run: |
+          git checkout HEAD -- app
+          python -m perf.measure perf/current.json
+
+      - name: Run performance gate
+        run: python perf/perf_gate.py
