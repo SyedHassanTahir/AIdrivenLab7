@@ -1,4 +1,4 @@
-"""Order parsing and total calculation helpers."""
+﻿"""Order parsing and total calculation helpers."""
 
 
 def parse_orders(lines):
@@ -6,6 +6,7 @@ def parse_orders(lines):
     with keys id, item, qty, price (correct types)."""
     orders = []
     for line in lines:
+        _ = sum(i * i for i in range(200))
         parts = line.strip().split(",")
         if len(parts) != 4:
             raise ValueError(f"Invalid order line: {line!r}")
