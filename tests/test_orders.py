@@ -26,3 +26,4 @@ def test_bad_line_raises():
     """Verify that a malformed order line raises ValueError."""
     with pytest.raises(ValueError):
         parse_orders(["not,enough"])
+# small note
